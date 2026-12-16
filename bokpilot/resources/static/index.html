@@ -123,12 +123,68 @@
               </select>
               <label for="file-input">Receipt, invoice, or bank CSV</label>
               <input id="file-input" name="file" type="file" accept=".csv,.txt,.md,.text" />
+              <details id="csv-options">
+                <summary>CSV format and columns</summary>
+                <div class="form-row split">
+                  <div>
+                    <label for="csv-encoding">Text encoding</label>
+                    <select id="csv-encoding">
+                      <option value="utf-8">UTF-8</option>
+                      <option value="windows-1252">Windows-1252</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label for="csv-locale">Number format</label>
+                    <select id="csv-locale">
+                      <option value="auto">Automatic</option>
+                      <option value="sv-SE">Swedish · 1 234,56</option>
+                      <option value="en-US">US · 1,234.56</option>
+                    </select>
+                  </div>
+                </div>
+                <div id="csv-columns" hidden>
+                  <p class="field-help">Choose headers from this file, then preview it again to check your changes.</p>
+                  <div class="form-row split">
+                    <div>
+                      <label for="csv-date">Date</label>
+                      <select id="csv-date" data-column="date"></select>
+                    </div>
+                    <div>
+                      <label for="csv-mode">Amount layout</label>
+                      <select id="csv-mode">
+                        <option value="single">Automatic or one amount</option>
+                        <option value="split">Separate debit and credit</option>
+                      </select>
+                    </div>
+                    <div id="csv-single">
+                      <label for="csv-amount">Amount</label>
+                      <select id="csv-amount" data-column="amount"></select>
+                    </div>
+                    <div id="csv-outgoing" hidden>
+                      <label for="csv-debit">Debit (money out)</label>
+                      <select id="csv-debit" data-column="debit" disabled required></select>
+                    </div>
+                    <div id="csv-incoming" hidden>
+                      <label for="csv-credit">Credit (money in)</label>
+                      <select id="csv-credit" data-column="credit" disabled required></select>
+                    </div>
+                    <div>
+                      <label for="csv-description">Description</label>
+                      <select id="csv-description" data-column="description"></select>
+                    </div>
+                    <div>
+                      <label for="csv-currency">Currency</label>
+                      <select id="csv-currency" data-column="currency"></select>
+                    </div>
+                  </div>
+                </div>
+              </details>
               <button class="button" type="submit">Preview file</button>
-              <p class="field-help">CSV needs date, description, and amount columns. Text files can use labels like Supplier, Date, Total, VAT, Description.</p>
-              <div id="import-preview" class="review-warning" hidden>
+              <p class="field-help">CSV needs a date and either an amount or debit and credit columns. Text files can use labels like Supplier, Date, Total, VAT and Description.</p>
+              <div id="import-preview" class="review-warning" aria-live="polite" hidden>
                 <span id="import-preview-summary"></span>
                 <ul id="import-preview-issues"></ul>
-                <button id="commit-import" class="button primary" type="button">Commit valid rows</button>
+                <button id="commit-import" class="button primary" type="button" disabled>Commit valid rows</button>
               </div>
             </form>
             <form id="manual-form" class="intake-panel">

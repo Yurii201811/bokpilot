@@ -30,6 +30,12 @@ const els = {
   fileForm: document.querySelector("#file-form"),
   fileInput: document.querySelector("#file-input"),
   importKind: document.querySelector("#import-kind"),
+  csvOptions: document.querySelector("#csv-options"),
+  csvColumns: document.querySelector("#csv-columns"),
+  csvEncoding: document.querySelector("#csv-encoding"),
+  csvLocale: document.querySelector("#csv-locale"),
+  csvMode: document.querySelector("#csv-mode"),
+  csvSelectors: document.querySelectorAll("#csv-columns [data-column]"),
   importPreview: document.querySelector("#import-preview"),
   importPreviewSummary: document.querySelector("#import-preview-summary"),
   importPreviewIssues: document.querySelector("#import-preview-issues"),
@@ -418,25 +424,89 @@ els.profileForm.addEventListener("submit", async (event) => {
   toast("Company profile saved.");
 });
 
+let previewVersion = 0;
+
+function invalidatePreview() {
+  previewVersion += 1;
+  state.importPreview = null;
+  els.importPreview.hidden = true;
+  els.commitImport.disabled = true;
+}
+
+function showAmountLayout() {
+  const split = els.csvMode.value === "split";
+  for (const select of els.csvSelectors) {
+    const field = select.dataset.column;
+    if (!["amount", "debit", "credit"].includes(field)) continue;
+    select.disabled = field === "amount" ? split : !split;
+    select.parentElement.hidden = select.disabled;
+  }
+}
+
+function resetColumns() {
+  invalidatePreview();
+  els.csvOptions.hidden = els.importKind.value !== "bank_transaction";
+  els.csvColumns.hidden = true;
+  els.csvMode.value = "single";
+  showAmountLayout();
+  for (const select of els.csvSelectors) select.replaceChildren();
+}
+
+els.fileInput.addEventListener("change", resetColumns);
+els.importKind.addEventListener("change", resetColumns);
+els.csvEncoding.addEventListener("change", resetColumns);
+els.csvLocale.addEventListener("change", invalidatePreview);
+els.csvMode.addEventListener("change", showAmountLayout);
+els.csvColumns.addEventListener("change", invalidatePreview);
+
+function showColumns(columns, mappingRequired) {
+  els.csvColumns.hidden = !columns.length;
+  if (mappingRequired) els.csvOptions.open = true;
+  for (const select of els.csvSelectors) {
+    const current = select.value;
+    const label = select.required ? "Choose header" : "Automatic";
+    select.replaceChildren(new Option(label, ""), ...columns.map((name) => new Option(name, name)));
+    if (columns.includes(current)) select.value = current;
+  }
+}
+
 els.fileForm.addEventListener("submit", async (event) => {
   event.preventDefault();
+  invalidatePreview();
+  const version = previewVersion;
   const file = els.fileInput.files[0];
   if (!file) {
     toast("Choose a file first.");
     return;
   }
+  const isCsv = els.importKind.value === "bank_transaction";
+  const mapping = {};
+  for (const select of els.csvSelectors) {
+    if (!select.disabled && select.value) mapping[select.dataset.column] = select.value;
+  }
   const bytes = new Uint8Array(await file.arrayBuffer());
-  const mediaType = file.type || (file.name.toLowerCase().endsWith(".csv") ? "text/csv" : "text/plain");
-  state.importPreview = await request("/api/imports/preview", {
-    method: "POST",
-    body: JSON.stringify({
-      filename: file.name,
-      kind: els.importKind.value,
-      media_type: `${mediaType}; charset=utf-8`,
-      content_base64: bytesToBase64(bytes),
-      locale: "auto",
-    }),
-  });
+  if (version !== previewVersion) return;
+  const mediaType = file.type || (isCsv ? "text/csv" : "text/plain");
+  let preview;
+  try {
+    preview = await request("/api/imports/preview", {
+      method: "POST",
+      body: JSON.stringify({
+        filename: file.name,
+        kind: els.importKind.value,
+        media_type: `${mediaType}; charset=${isCsv ? els.csvEncoding.value : "utf-8"}`,
+        content_base64: bytesToBase64(bytes),
+        locale: isCsv ? els.csvLocale.value : "auto",
+        column_mapping: isCsv ? mapping : undefined,
+      }),
+    });
+  } catch (_error) {
+    return;
+  }
+  if (version !== previewVersion) return;
+  state.importPreview = preview;
+  const mappingRequired = preview.issues.some((issue) => issue.code === "mapping_required");
+  if (isCsv) showColumns(preview.columns || [], mappingRequired);
   const candidates = state.importPreview.candidates.length;
   const issues = state.importPreview.issues.length;
   const mapped = Object.entries(state.importPreview.column_mapping || {}).map(([field, column]) => `${field}→${column}`).join(", ");
@@ -449,7 +519,11 @@ els.fileForm.addEventListener("submit", async (event) => {
     })
   );
   els.importPreview.hidden = false;
-  els.commitImport.disabled = candidates === 0 || state.importPreview.issues.some((issue) => issue.code === "mapping_required");
+  els.commitImport.disabled = preview.committed || candidates === 0 || mappingRequired;
+  if (preview.committed) {
+    els.importPreviewSummary.textContent = "This file was already imported. No new items will be created.";
+    return;
+  }
   toast(`${file.name} previewed without creating review items.`);
 });
 
@@ -492,9 +566,8 @@ els.commitImport.addEventListener("click", async () => {
   });
   await refresh();
   state.selectedId = result.created_ids.at(-1) || result.existing_ids.at(-1) || state.selectedId;
-  state.importPreview = null;
-  els.importPreview.hidden = true;
   els.fileForm.reset();
+  resetColumns();
   toast(`${result.created_ids.length} new review item${result.created_ids.length === 1 ? "" : "s"} committed.`);
   render();
 });

@@ -3,10 +3,12 @@ import base64
 import tempfile
 import threading
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
+from bokpilot.imports import preview_import
 from bokpilot.server import make_server
 from bokpilot.store import WorkspaceStore
 from tests.helpers import approved_test_catalog, company_profile
@@ -184,6 +186,39 @@ class ServerApiTest(unittest.TestCase):
                     self._json_request(path, payload, method="POST", expected_status=201)
                 self.assertEqual(raised.exception.code, 400)
 
+    def test_preview_revision_is_bound_to_the_displayed_rows(self):
+        content = b"Date;Amount\n20260701;10\n20260702;12,340\n"
+        request = {
+            "kind": "bank_transaction",
+            "filename": "example.csv",
+            "media_type": "text/csv; charset=utf-8",
+            "content_base64": base64.b64encode(content).decode("ascii"),
+            "locale": "auto",
+        }
+
+        def replace_before_response(repository, original):
+            first = preview_import(repository, original)
+            preview_import(repository, {**original, "locale": "en-US"})
+            return first
+
+        with patch("bokpilot.server.preview_import", side_effect=replace_before_response):
+            displayed = self._json_request(
+                "/api/imports/preview", request, method="POST", expected_status=201
+            )
+        url = f"/api/imports/{displayed['batch_id']}"
+        latest = self._json_request(url)
+        self.assertEqual(len(displayed["candidates"]), 1)
+        self.assertEqual(len(latest["candidates"]), 2)
+        self.assertLess(displayed["workspace_revision"], latest["workspace_revision"])
+        with self.assertRaises(HTTPError) as raised:
+            self._json_request(
+                f"{url}/commit",
+                {"expected_workspace_revision": displayed["workspace_revision"]},
+                method="POST",
+            )
+        self.assertIn(b"revision conflict", raised.exception.read())
+        self.assertEqual(self.store.repository.source_count(), 0)
+
     def test_preview_commit_and_match_routes(self):
         content = b"Datum;Beskrivning;Belopp\n2026-07-01;Invoice 42;249,00\n"
         preview = self._json_request(
@@ -200,6 +235,7 @@ class ServerApiTest(unittest.TestCase):
         )
         loaded = self._json_request(f"/api/imports/{preview['batch_id']}")
         self.assertEqual(loaded["source_sha256"], preview["source_sha256"])
+        self.assertEqual(loaded["columns"], ["Datum", "Beskrivning", "Belopp"])
         self.assertFalse(loaded["committed"])
 
         committed = self._json_request(

@@ -46,6 +46,104 @@ class ImportPreviewTest(unittest.TestCase):
         self.assertFalse(preview.committed)
         self.assertEqual(self.repository.source_count(), 0)
 
+    def test_unquoted_decimal_and_short_rows_cannot_shift_amounts(self):
+        content = (
+            'Date,Description,Amount\n'
+            '2026-07-01,Extra,12,50\n'
+            '2026-07-02,Missing\n'
+            '2026-07-03,"Workshop, day one","12,50"\n'
+        ).encode()
+        preview = preview_import(self.repository, self.request(content))
+        self.assertEqual([(item.source_row, item.amount.minor) for item in preview.candidates], [(4, 1250)])
+        self.assertEqual(
+            [(issue.source_row, issue.code) for issue in preview.issues],
+            [(2, "column_count"), (3, "column_count")],
+        )
+        committed = commit_import(
+            self.repository, preview.batch_id,
+            expected_workspace_revision=self.repository.workspace_revision(),
+        )
+        self.assertEqual(len(committed.created_ids), 1)
+        self.assertEqual(self.repository.source_count(), 1)
+
+    def test_rejects_ambiguous_duplicate_headers_before_mapping(self):
+        content = b"Date;Amount; AMOUNT \n2026-07-01;10;99\n"
+        request = self.request(content)
+        request["column_mapping"] = {"amount": "Amount"}
+        with self.assertRaisesRegex(ValueError, "Duplicate CSV"):
+            preview_import(self.repository, request)
+        self.assertEqual(self.repository.source_count(), 0)
+
+    def test_unmappable_heading_cannot_fall_back_to_detected_amount(self):
+        request = self.request("Date;Amount;€\n20260701;150;24\n".encode())
+        request["column_mapping"] = {"amount": "€"}
+        with self.assertRaisesRegex(ValueError, "Cannot map CSV"):
+            preview_import(self.repository, request)
+
+    def test_corrected_encoding_refreshes_automatic_column_detection(self):
+        request = self.request("Bokföringsdag;Belopp\n20260701;120\n".encode())
+        request["media_type"] = "text/csv; charset=windows-1252"
+        first = preview_import(self.repository, request)
+        self.assertTrue(first.issues)
+        request["media_type"] = "text/csv; charset=utf-8"
+        second = preview_import(self.repository, request)
+        self.assertEqual(second.batch_id, first.batch_id)
+        self.assertFalse(second.issues)
+        self.assertEqual(second.candidates[0].amount.minor, 12000)
+
+    def test_preview_accepts_the_same_swedish_headers_as_the_parser(self):
+        content = "\ufeffBokföringsdag;Meddelande;Belopp SEK\n20260701;Example;-19,25\n".encode()
+        preview = preview_import(self.repository, self.request(content))
+        self.assertEqual(preview.issues, ())
+        self.assertEqual(preview.candidates[0].amount.minor, -1925)
+        self.assertEqual(preview.candidates[0].description, "Example")
+        self.assertEqual(preview.to_dict()["columns"], ["Bokföringsdag", "Meddelande", "Belopp SEK"])
+
+    def test_retry_with_explicit_number_format_replaces_an_uncommitted_preview(self):
+        content = b"Date;Description;Amount\n2026-07-01;Example;12,340\n"
+        request = self.request(content)
+        first = preview_import(self.repository, request)
+        self.assertTrue(first.issues)
+        request["locale"] = "en-US"
+        revised = preview_import(self.repository, request)
+        self.assertEqual(revised.batch_id, first.batch_id)
+        self.assertFalse(revised.issues)
+        self.assertEqual(revised.candidates[0].amount.minor, 1234000)
+        revision = self.repository.workspace_revision()
+        self.assertEqual(preview_import(self.repository, request), revised)
+        self.assertEqual(self.repository.workspace_revision(), revision)
+        commit_import(self.repository, revised.batch_id, expected_workspace_revision=revision)
+        request["locale"] = "auto"
+        archived = preview_import(self.repository, request)
+        self.assertTrue(archived.committed)
+        self.assertEqual(archived.candidates, revised.candidates)
+        with self.assertRaisesRegex(ValueError, "already committed"):
+            with self.repository.transaction() as transaction:
+                transaction.update_import_preview(
+                    archived.batch_id, report=first.to_dict(), status="previewed"
+                )
+        self.assertEqual(self.repository.import_batch(archived.batch_id)["status"], "committed")
+
+    def test_explicit_debit_credit_columns_complete_an_unknown_layout(self):
+        request = self.request(b"Day;Taken;Added;Amount\n2026-07-01;10;;80\n2026-07-02;;22;90\n")
+        request["column_mapping"] = {"date": "Day", "debit": "Taken", "credit": "Added"}
+        preview = preview_import(self.repository, request)
+        self.assertEqual(preview.issues, ())
+        self.assertEqual([item.amount.minor for item in preview.candidates], [-1000, 2200])
+        self.assertEqual(preview.column_mapping["amount"], "debit+credit")
+        request["column_mapping"] = {"date": "Day", "debit": "Taken", "credit": "Taken"}
+        with self.assertRaisesRegex(ValueError, "different debit and credit"):
+            preview_import(self.repository, request)
+
+    def test_malformed_only_preview_cannot_be_committed_as_an_empty_batch(self):
+        preview = preview_import(self.repository, self.request(b"Date,Amount\n2026-07-01,12,50\n"))
+        with self.assertRaisesRegex(ValueError, "no valid rows"):
+            commit_import(
+                self.repository, preview.batch_id,
+                expected_workspace_revision=self.repository.workspace_revision(),
+            )
+        self.assertEqual(self.repository.source_count(), 0)
+
     def test_commit_is_idempotent_and_preserves_original_bytes(self):
         content = b"Datum;Beskrivning;Belopp\n2026-07-01;Payment;100,00\n"
         preview = preview_import(self.repository, self.request(content))

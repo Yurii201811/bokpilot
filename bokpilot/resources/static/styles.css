@@ -318,12 +318,47 @@ h3 {
 }
 
 .intake-panel {
+  min-width: 0;
+  align-content: start;
   border: 1px solid var(--border);
   border-radius: var(--radius);
   padding: 16px;
   display: grid;
   gap: 12px;
   background: #fbfcfd;
+}
+
+#csv-options summary {
+  cursor: pointer;
+  font-weight: 700;
+  color: var(--blue-dark);
+}
+
+#csv-options .form-row {
+  margin-top: 12px;
+}
+
+#csv-options label {
+  margin-bottom: 6px;
+}
+
+#import-preview {
+  min-width: 0;
+  flex-direction: column;
+  overflow-wrap: anywhere;
+}
+
+#import-preview[hidden] {
+  display: none;
+}
+
+#import-preview ul:empty {
+  display: none;
+}
+
+#commit-import:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
 }
 
 label {

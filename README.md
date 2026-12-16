@@ -110,6 +110,28 @@ python3 scripts/smoke_installed.py --build-wheel
 - Decoded file content is capped at 10 MiB and preserved byte-for-byte under its SHA-256 after commit.
 - Migrated or compatibility-imported records without original bytes cannot be approved until the source file is attached from the review detail panel.
 
+### Check a CSV before importing
+
+Choose **Bank transactions (CSV)** and **Preview file**. For a file with
+unfamiliar headers, the form opens **CSV format and columns**. Select the date
+and amount headers from the file. For separate withdrawal and deposit columns,
+choose **Separate debit and credit**, then select both headers. You can also
+choose a description and currency column. Preview again after making changes.
+The preview stays local and creates no review items until you choose
+**Commit valid rows**.
+
+If a value such as `12,340` is ambiguous, confirm the number format in the
+original export before choosing Swedish or US. For a Windows-1252 export,
+choose that encoding before previewing. Use distinct headers and quote any
+field containing the delimiter. In a comma-separated file, for example,
+`2026-07-01,Workshop,"12,50"` has three cells. Without quotes it has four,
+and Bokpilot excludes the row with a column-count warning.
+
+Check every issue before committing. A partial import keeps only valid rows.
+You can correct the settings and preview the same bytes while the batch is
+uncommitted. If another tab changes a preview, run the preview again before
+committing. Reopening an already committed file does not import it again.
+
 The default database is `data/bokpilot.sqlite3`; attachments, exports, staging,
 and reset backups live beside it. `.env.example` documents process variables,
 but Bokpilot does not auto-load `.env` files. Set variables in your shell or

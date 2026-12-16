@@ -368,7 +368,8 @@ class Repository:
     def import_batch(self, batch_id: str) -> dict[str, Any] | None:
         with self._read_connection() as connection:
             row = connection.execute(
-                "SELECT id, source_sha256, report_json, batch_type, status, created_at, updated_at "
+                "SELECT id, source_sha256, report_json, batch_type, status, created_at, updated_at, "
+                "(SELECT revision FROM workspace_state WHERE id = 1) AS workspace_revision "
                 "FROM import_batches WHERE id = ?",
                 (batch_id,),
             ).fetchone()
@@ -908,6 +909,15 @@ class RepositoryTransaction:
         self.dirty = True
         return MutationResult(self.projected_revision, 1, 0, (batch_id,))
 
+    def preview_report(self, batch_id: str) -> dict[str, Any]:
+        row = self._connection.execute(
+            "SELECT report_json FROM import_batches WHERE id = ? AND batch_type = 'preview'",
+            (batch_id,),
+        ).fetchone()
+        if row is None:
+            raise ValueError(f"Unknown import batch: {batch_id}")
+        return json.loads(row["report_json"])
+
     def update_import_preview(
         self,
         batch_id: str,
@@ -917,7 +927,7 @@ class RepositoryTransaction:
     ) -> None:
         cursor = self._connection.execute(
             "UPDATE import_batches SET report_json = ?, status = ?, updated_at = ? "
-            "WHERE id = ? AND batch_type = 'preview'",
+            "WHERE id = ? AND batch_type = 'preview' AND status = 'previewed'",
             (
                 json.dumps(dict(report), ensure_ascii=False, sort_keys=True, separators=(",", ":")),
                 status,
@@ -926,7 +936,7 @@ class RepositoryTransaction:
             ),
         )
         if cursor.rowcount != 1:
-            raise ValueError(f"Unknown import batch: {batch_id}")
+            raise ValueError(f"Import batch is missing or already committed: {batch_id}")
         self.dirty = True
 
     def delete_uncommitted_preview(self, batch_id: str) -> bool:

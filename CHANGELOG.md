@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+- Choose CSV encoding, number format and column headers in the import form.
+  Changing the file or settings clears the previous preview.
+- Share Swedish and English header aliases between preview and direct parsing.
+  Preserve quoted descriptions and reject duplicate column names.
+- Report rows with missing or surplus cells so an unquoted decimal comma
+  cannot silently change an amount. Reject commits with no valid rows.
+- Return the workspace revision captured with the displayed preview. Reject
+  an outdated commit if another tab has changed the import.
+
 ## 0.2.0 release candidate - 2026-07-12
 
 - Added exact minor-unit accounting types and fail-closed posting gates.

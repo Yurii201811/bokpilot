@@ -94,7 +94,7 @@ class BokpilotHandler(BaseHTTPRequestHandler):
             elif path.startswith("/api/imports/") and len(path.split("/")) == 4:
                 preview = get_import_preview(self.store.repository, path.split("/")[3])
                 payload = preview.to_dict()
-                payload["workspace_revision"] = self.store.repository.workspace_revision()
+                payload["workspace_revision"] = preview.workspace_revision
                 self._json(payload)
             elif path.startswith("/api/sources/") and path.endswith("/matches"):
                 source_id = path.split("/")[3]
@@ -204,7 +204,7 @@ class BokpilotHandler(BaseHTTPRequestHandler):
             elif path == "/api/imports/preview":
                 preview = preview_import(self.store.repository, payload)
                 response = preview.to_dict()
-                response["workspace_revision"] = self.store.repository.workspace_revision()
+                response["workspace_revision"] = preview.workspace_revision
                 self._json(response, HTTPStatus.CREATED)
             elif path.startswith("/api/imports/") and path.endswith("/commit"):
                 batch_id = path.split("/")[3]

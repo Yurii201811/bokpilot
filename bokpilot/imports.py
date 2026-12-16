@@ -4,24 +4,23 @@ from __future__ import annotations
 
 import base64
 import binascii
-import csv
 import hashlib
-import io
 import json
 import os
 import time
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Mapping
 from uuid import uuid4
 
 from .domain import EvidenceStatus, Money, SourceKind, SourceRecord
 from .parsers import (
+    BANK_COLUMNS,
     _bank_amount,
+    _bank_csv_reader,
+    _bank_csv_rows,
     _first,
-    _is_blank_csv_row,
     _normalize_header,
-    _sniff_csv_dialect,
     parse_date,
     parse_document_text,
     parse_money,
@@ -62,6 +61,8 @@ class ImportPreview:
     issues: tuple[ImportIssue, ...]
     committed: bool
     column_mapping: Mapping[str, str]
+    columns: tuple[str, ...] = ()
+    workspace_revision: int = field(default=0, compare=False)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -75,6 +76,7 @@ class ImportPreview:
             "issues": [issue.to_dict() for issue in self.issues],
             "committed": self.committed,
             "column_mapping": dict(self.column_mapping),
+            "columns": list(self.columns),
         }
 
 
@@ -124,11 +126,12 @@ def preview_import(repository: Repository, request: Mapping[str, Any]) -> Import
         raise ValueError(f"Import content cannot be decoded as {charset}.") from exc
     source_sha256 = hashlib.sha256(content).hexdigest()
     batch_id = f"import-{uuid4().hex}"
+    columns = ()
     if kind is SourceKind.BANK_TRANSACTION:
         requested_mapping = request.get("column_mapping")
         if requested_mapping is not None and not isinstance(requested_mapping, Mapping):
             raise ValueError("Import column_mapping must be an object.")
-        candidates, issues, mapping = _preview_bank_csv(
+        candidates, issues, mapping, columns = _preview_bank_csv(
             text,
             filename=filename,
             locale=str(request.get("locale") or "auto"),
@@ -150,44 +153,43 @@ def preview_import(repository: Repository, request: Mapping[str, Any]) -> Import
         issues=tuple(issues),
         committed=False,
         column_mapping=mapping,
+        columns=columns,
     )
-    with repository.transaction() as transaction:
-        result = transaction.save_import_preview(
-            batch_id=batch_id,
-            source_sha256=source_sha256,
-            report=preview.to_dict(),
-        )
-    actual_batch_id = result.ids[0]
-    if result.skipped:
-        existing = get_import_preview(repository, actual_batch_id)
-        if not existing.committed and request.get("column_mapping") is not None and (
-            existing.column_mapping != preview.column_mapping
-            or existing.issues != preview.issues
-            or existing.candidates != preview.candidates
-        ):
-            replacement = replace(preview, batch_id=actual_batch_id)
-            with repository.transaction() as transaction:
-                transaction.update_import_preview(
-                    actual_batch_id,
-                    report=replacement.to_dict(),
-                    status="previewed",
-                )
-            return replacement
-        return existing
+    # Compare, replace and bind the returned report to one workspace revision.
+    # Another browser tab can preview the same bytes with different settings.
+    staged = _staging_path(repository, batch_id)
+    created = False
     try:
-        _write_private_file(_staging_path(repository, batch_id), content)
-    except BaseException:
         with repository.transaction() as transaction:
-            transaction.delete_uncommitted_preview(batch_id)
+            result = transaction.save_import_preview(
+                batch_id=batch_id,
+                source_sha256=source_sha256,
+                report=preview.to_dict(),
+            )
+            if result.skipped:
+                existing = _preview_from_payload(transaction.preview_report(result.ids[0]))
+                preview = replace(preview, batch_id=existing.batch_id)
+                if existing.committed or existing == preview:
+                    preview = existing
+                else:
+                    transaction.update_import_preview(
+                        existing.batch_id, report=preview.to_dict(), status="previewed"
+                    )
+            else:
+                created = _write_private_file(staged, content)
+            revision = transaction.projected_revision
+    except BaseException:
+        if created:
+            staged.unlink(missing_ok=True)
         raise
-    return preview
+    return replace(preview, workspace_revision=revision)
 
 
 def get_import_preview(repository: Repository, batch_id: str) -> ImportPreview:
     batch = repository.import_batch(batch_id)
     if batch is None or batch["batch_type"] != "preview":
         raise ValueError(f"Unknown import batch: {batch_id}")
-    return _preview_from_payload(batch["report"])
+    return replace(_preview_from_payload(batch["report"]), workspace_revision=batch["workspace_revision"])
 
 
 def commit_import(
@@ -210,6 +212,8 @@ def commit_import(
         )
     if any(issue.code == "mapping_required" for issue in preview.issues):
         raise ValueError("Import column mapping must be completed before commit.")
+    if not preview.candidates:
+        raise ValueError("Import preview has no valid rows to commit.")
     staged = _staging_path(repository, batch_id)
     if not staged.is_file():
         raise ValueError("Import staging bytes are unavailable; create a new preview.")
@@ -348,30 +352,43 @@ def _preview_bank_csv(
     locale: str,
     source_sha256: str,
     requested_mapping: Mapping[str, Any] | None = None,
-) -> tuple[list[SourceRecord], list[ImportIssue], dict[str, str]]:
-    dialect = _sniff_csv_dialect(text[:2048])
-    reader = csv.DictReader(io.StringIO(text), dialect=dialect)
+) -> tuple[list[SourceRecord], list[ImportIssue], dict[str, str], tuple[str, ...]]:
+    reader = _bank_csv_reader(text)
     if not reader.fieldnames:
-        return [], [ImportIssue(None, "header", "missing_header", "CSV file has no header row.")], {}
+        return [], [ImportIssue(None, "header", "missing_header", "CSV file has no header row.")], {}, ()
     mapping = _detected_mapping(reader.fieldnames)
     normalized_headers = {_normalize_header(value) for value in reader.fieldnames}
-    for field, header in dict(requested_mapping or {}).items():
-        if field not in {"date", "description", "amount", "debit", "credit", "currency", "counterparty"}:
+    requested_mapping = requested_mapping or {}
+    for field, header in requested_mapping.items():
+        if field not in BANK_COLUMNS:
             raise ValueError(f"Unsupported column mapping field: {field}.")
         normalized_header = _normalize_header(str(header))
+        if not normalized_header:
+            raise ValueError(f"Cannot map CSV column {header!r}. Rename it using letters or digits.")
         if normalized_header not in normalized_headers:
             raise ValueError(f"Mapped CSV column does not exist: {header}.")
         mapping[field] = normalized_header
+    split_requested = bool({"debit", "credit"}.intersection(requested_mapping))
+    if split_requested and "amount" in requested_mapping:
+        raise ValueError("Choose either a single amount column or split debit and credit columns.")
+    if split_requested:
+        mapping.pop("amount", None)
+    if "amount" not in mapping and "debit" in mapping and "credit" in mapping:
+        if mapping["debit"] == mapping["credit"]:
+            raise ValueError("Choose different debit and credit columns.")
+        mapping["amount"] = "debit+credit"
     missing = [field for field in ("date", "amount") if field not in mapping]
     issues = [
         ImportIssue(None, field, "mapping_required", f"Choose the CSV column for {field}.")
         for field in missing
     ]
     candidates: list[SourceRecord] = []
-    for line_number, row in enumerate(reader, start=2):
-        if _is_blank_csv_row(row):
+    for line_number, normalized, issue in _bank_csv_rows(reader):
+        if issue:
+            issues.append(ImportIssue(line_number, "row", "column_count", issue))
             continue
-        normalized = {_normalize_header(key): value for key, value in row.items()}
+        if missing:
+            continue
         try:
             date_value = _first(normalized, (mapping.get("date", "date"),))
             currency = str(_first(normalized, (mapping.get("currency", "currency"), "valuta")) or "SEK").strip().upper()
@@ -410,7 +427,7 @@ def _preview_bank_csv(
                 extracted={key: str(value) for key, value in normalized.items() if value not in (None, "")},
             )
         )
-    return candidates, issues, mapping
+    return candidates, issues, mapping, tuple(reader.fieldnames)
 
 
 def _mapped_amount(
@@ -467,22 +484,11 @@ def _charset(media_type: str) -> str:
 
 def _detected_mapping(fieldnames: list[str]) -> dict[str, str]:
     normalized = [_normalize_header(value) for value in fieldnames]
-    aliases = {
-        "date": ("date", "datum", "bookingdate", "bokforingsdatum", "transaktionsdatum"),
-        "description": ("description", "beskrivning", "text", "meddelande", "referens"),
-        "amount": ("amount", "belopp", "summa", "transaction_amount"),
-        "debit": ("debit", "debet", "uttag", "ut"),
-        "credit": ("credit", "kredit", "insattning", "in"),
-        "currency": ("currency", "valuta"),
-        "counterparty": ("counterparty", "motpart", "namn", "payee"),
-    }
     mapping: dict[str, str] = {}
-    for field, candidates in aliases.items():
+    for field, candidates in BANK_COLUMNS.items():
         hits = [name for name in normalized if name in candidates]
         if len(hits) == 1:
             mapping[field] = hits[0]
-    if "amount" not in mapping and "debit" in mapping and "credit" in mapping:
-        mapping["amount"] = "debit+credit"
     return mapping
 
 
@@ -568,4 +574,5 @@ def _preview_from_payload(payload: Mapping[str, Any]) -> ImportPreview:
         issues=issues,
         committed=bool(payload.get("committed")),
         column_mapping=dict(payload.get("column_mapping", {})),
+        columns=tuple(payload.get("columns", [])),
     )

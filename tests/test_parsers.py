@@ -100,6 +100,21 @@ class ParserTest(unittest.TestCase):
         self.assertEqual(rows[0]["description"], "Fortnox subscription")
         self.assertEqual(rows[0]["amount_minor"], -24900)
 
+    def test_bank_csv_rejects_unquoted_decimals_and_duplicate_headers(self):
+        with self.assertRaisesRegex(ValueError, "row 2"):
+            parse_bank_csv("Date,Description,Amount\n2026-07-01,Example,12,50\n")
+        with self.assertRaisesRegex(ValueError, "Duplicate CSV"):
+            parse_bank_csv("Date;Amount; AMOUNT \n2026-07-01;10;99\n")
+        with self.assertRaisesRegex(ValueError, "Invalid CSV near line 2"):
+            parse_bank_csv('Date,Description,Amount\n20260701,"unfinished,12.50\n')
+
+    def test_bank_csv_keeps_quoted_text_and_uses_header_delimiter(self):
+        rows = parse_bank_csv('Date\tDescription\tAmount\n20260701\t"A ""note"""\t12,50\n')
+        self.assertEqual(rows[0]["description"], 'A "note"')
+        self.assertEqual(rows[0]["amount_minor"], 1250)
+        rows = parse_bank_csv("Date;Description;Amount;Fee, SEK\n20260701;Hello;12,25;0\n")
+        self.assertEqual(rows[0]["amount_minor"], 1225)
+
     def test_parse_bank_csv_accepts_explicit_source_locales(self):
         cases = (
             ("sv-SE", "Datum;Beskrivning;Belopp;Valuta\n2026-05-02;Swedish grouped;12.340;SEK\n"),

@@ -8,12 +8,28 @@ import re
 from datetime import date
 from decimal import Decimal
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterator
 
 from .domain import Money
 
 
 _EXACT_MONEY_LOCALES = ("sv-SE", "en-US", "plain")
+
+BANK_COLUMNS = {
+    "date": (
+        "date", "datum", "bookingdate", "booking_date", "posted_date", "transactiondate",
+        "transaction_date", "transaktionsdag", "transaktionsdatum", "bokforingsdag", "bokforingsdatum",
+    ),
+    "description": (
+        "description", "beskrivning", "text", "message", "meddelande", "notering", "reference",
+        "referens", "transaction_text", "transaktionstext", "mottagare", "payee",
+    ),
+    "amount": ("amount", "amount_sek", "belopp", "belopp_sek", "value", "summa", "transaction_amount"),
+    "debit": ("debit", "debet", "withdrawal", "withdrawals", "uttag", "ut", "paid_out", "money_out", "utbetalt"),
+    "credit": ("credit", "kredit", "deposit", "deposits", "insattning", "in", "paid_in", "money_in", "inbetalt"),
+    "currency": ("currency", "valuta"),
+    "counterparty": ("counterparty", "motpart", "namn", "payee"),
+}
 
 
 def parse_money_exact(value: object, locale: str = "auto", currency: str = "SEK") -> Money:
@@ -142,52 +158,18 @@ def parse_date(value: object) -> date:
 def parse_bank_csv(
     content: str, filename: str = "bank-transactions.csv", locale: str = "auto"
 ) -> list[dict[str, Any]]:
-    sample = content[:2048]
-    dialect = _sniff_csv_dialect(sample)
-    reader = csv.DictReader(io.StringIO(content), dialect=dialect)
+    reader = _bank_csv_reader(content)
     if not reader.fieldnames:
         raise ValueError("CSV file has no header row.")
 
     rows: list[dict[str, Any]] = []
-    for line_number, row in enumerate(reader, start=2):
-        if _is_blank_csv_row(row):
-            continue
-        normalized = {_normalize_header(key): value for key, value in row.items()}
-        date_value = _first(
-            normalized,
-            (
-                "date",
-                "datum",
-                "bookingdate",
-                "booking_date",
-                "posted_date",
-                "transactiondate",
-                "transaction_date",
-                "transaktionsdag",
-                "transaktionsdatum",
-                "bokforingsdag",
-                "bokforingsdatum",
-            ),
-        )
-        currency = str(_first(normalized, ("currency", "valuta")) or "SEK").strip().upper()
+    for line_number, normalized, issue in _bank_csv_rows(reader):
+        if issue:
+            raise ValueError(f"CSV row {line_number}: {issue}")
+        date_value = _first(normalized, BANK_COLUMNS["date"])
+        currency = str(_first(normalized, BANK_COLUMNS["currency"]) or "SEK").strip().upper()
         amount = _bank_amount(normalized, currency, locale)
-        description = _first(
-            normalized,
-            (
-                "description",
-                "beskrivning",
-                "text",
-                "message",
-                "meddelande",
-                "notering",
-                "reference",
-                "referens",
-                "transaction_text",
-                "transaktionstext",
-                "mottagare",
-                "payee",
-            ),
-        )
+        description = _first(normalized, BANK_COLUMNS["description"])
         if not date_value or amount is None:
             raise ValueError(f"Missing required date or amount in CSV row {line_number}.")
         try:
@@ -202,7 +184,7 @@ def parse_bank_csv(
             {
                 "date": parsed_date,
                 "description": description or "Bank transaction",
-                "counterparty": _first(normalized, ("counterparty", "motpart", "namn", "payee")) or "",
+                "counterparty": _first(normalized, BANK_COLUMNS["counterparty"]) or "",
                 "amount_minor": amount.minor,
                 "currency": amount.currency,
                 "source_type": "bank_csv",
@@ -297,8 +279,57 @@ def _sniff_csv_dialect(sample: str) -> csv.Dialect:
         return FallbackDialect
 
 
-def _is_blank_csv_row(row: dict[str | None, Any]) -> bool:
-    return all(str(value or "").strip() == "" for value in row.values())
+def _bank_csv_reader(content: str) -> csv.DictReader:
+    text = content.removeprefix("\ufeff")
+    stream = io.StringIO(text, newline="")
+    # Use surrounding rows to distinguish punctuation in column names from
+    # separators. A decimal comma in the data cannot override a tab-only header.
+    sample = text[:8192]
+    dialect = _sniff_csv_dialect(sample)
+    header = stream.readline()
+    delimiters = [separator for separator in ",;\t" if separator in header]
+    known = {name for aliases in BANK_COLUMNS.values() for name in aliases}
+
+    def score(separator: str) -> tuple[int, int, int, bool]:
+        records = csv.reader(io.StringIO(sample), dialect=dialect, delimiter=separator, doublequote=True)
+        fields = next(records, [])
+        recognized = sum(_normalize_header(name) in known for name in fields)
+        matching = sum(len(row) == len(fields) for row in records if row)
+        return recognized, matching, len(fields), separator == dialect.delimiter
+
+    delimiter = max(delimiters, key=score) if delimiters else dialect.delimiter
+    stream.seek(0)
+    reader = csv.DictReader(stream, dialect=dialect, delimiter=delimiter, doublequote=True, strict=True)
+    seen = set()
+    try:
+        for header in reader.fieldnames or []:
+            name = _normalize_header(header)
+            if name in seen:
+                raise ValueError(f"Duplicate CSV column {header!r}. Give each column a distinct name.")
+            seen.add(name)
+    except csv.Error as exc:
+        raise ValueError(f"Invalid CSV header: {exc}.") from exc
+    return reader
+
+
+def _bank_csv_rows(reader: csv.DictReader) -> Iterator[tuple[int, dict[str, str], str]]:
+    expected = len(reader.fieldnames or [])
+    try:
+        for number, row in enumerate(reader, start=2):
+            if not any(str(value or "").strip() for value in row.values()):
+                continue
+            # DictReader groups surplus cells under None and pads short rows with None.
+            if None in row or None in row.values():
+                actual = sum(value is not None for key, value in row.items() if key is not None)
+                actual += len(row.get(None, []))
+                yield number, {}, (
+                    f"Expected {expected} columns, found {actual}. "
+                    "Check the delimiter and quote any value containing it."
+                )
+                continue
+            yield number, {_normalize_header(key): value for key, value in row.items()}, ""
+    except csv.Error as exc:
+        raise ValueError(f"Invalid CSV near line {reader.reader.line_num}: {exc}.") from exc
 
 
 def _first(mapping: dict[str, Any], keys: tuple[str, ...]) -> Any:
@@ -310,21 +341,12 @@ def _first(mapping: dict[str, Any], keys: tuple[str, ...]) -> Any:
 
 
 def _bank_amount(mapping: dict[str, Any], currency: str, locale: str = "auto") -> Money | None:
-    amount_value = _first(
-        mapping,
-        ("amount", "amount_sek", "belopp", "belopp_sek", "value", "summa", "transaction_amount"),
-    )
+    amount_value = _first(mapping, BANK_COLUMNS["amount"])
     if amount_value not in (None, ""):
         return parse_money(amount_value, locale, currency)
 
-    debit_value = _first(
-        mapping,
-        ("debit", "debet", "withdrawal", "withdrawals", "uttag", "ut", "paid_out", "money_out", "utbetalt"),
-    )
-    credit_value = _first(
-        mapping,
-        ("credit", "kredit", "deposit", "deposits", "insattning", "insättning", "in", "paid_in", "money_in", "inbetalt"),
-    )
+    debit_value = _first(mapping, BANK_COLUMNS["debit"])
+    credit_value = _first(mapping, BANK_COLUMNS["credit"])
     debit = (
         parse_money(debit_value, locale, currency)
         if debit_value not in (None, "")
