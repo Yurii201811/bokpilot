@@ -104,8 +104,9 @@ class ServerApiTest(unittest.TestCase):
                 approval_payload,
                 method="POST",
             )
-        blocked = json.loads(raised.exception.read())
-        self.assertEqual(raised.exception.code, 409)
+        with raised.exception as error:
+            blocked = json.loads(error.read())
+            self.assertEqual(error.code, 409)
         self.assertEqual(blocked["error"]["code"], "approval_blocked")
         self.assertIn("evidence", blocked["error"]["fields"])
 
@@ -184,7 +185,8 @@ class ServerApiTest(unittest.TestCase):
             with self.subTest(path=path):
                 with self.assertRaises(HTTPError) as raised:
                     self._json_request(path, payload, method="POST", expected_status=201)
-                self.assertEqual(raised.exception.code, 400)
+                with raised.exception as error:
+                    self.assertEqual(error.code, 400)
 
     def test_preview_revision_is_bound_to_the_displayed_rows(self):
         content = b"Date;Amount\n20260701;10\n20260702;12,340\n"
@@ -216,7 +218,8 @@ class ServerApiTest(unittest.TestCase):
                 {"expected_workspace_revision": displayed["workspace_revision"]},
                 method="POST",
             )
-        self.assertIn(b"revision conflict", raised.exception.read())
+        with raised.exception as error:
+            self.assertIn(b"revision conflict", error.read())
         self.assertEqual(self.store.repository.source_count(), 0)
 
     def test_preview_commit_and_match_routes(self):
@@ -286,7 +289,8 @@ class ServerApiTest(unittest.TestCase):
                 method="POST",
                 expected_status=201,
             )
-        self.assertEqual(raised.exception.code, 400)
+        with raised.exception as error:
+            self.assertEqual(error.code, 400)
 
     def test_company_profile_is_revisioned_and_returned_with_workspace(self):
         result = self._json_request(
@@ -319,8 +323,9 @@ class ServerApiTest(unittest.TestCase):
                 {"expected_workspace_revision": workspace["revision"]},
                 method="POST",
             )
-        payload = json.loads(raised.exception.read())
-        self.assertEqual(raised.exception.code, 409)
+        with raised.exception as error:
+            payload = json.loads(error.read())
+            self.assertEqual(error.code, 409)
         self.assertEqual(payload["error"]["code"], "workspace_not_empty")
 
     def test_reset_requires_confirmation_and_creates_verified_backup(self):
@@ -335,7 +340,8 @@ class ServerApiTest(unittest.TestCase):
                 {"confirmation": "no", "expected_revision": workspace["revision"]},
                 method="POST",
             )
-        self.assertEqual(raised.exception.code, 400)
+        with raised.exception as error:
+            self.assertEqual(error.code, 400)
 
         reset = self._json_request(
             "/api/reset",

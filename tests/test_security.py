@@ -36,8 +36,9 @@ class HttpSecurityTest(unittest.TestCase):
     def assert_error(self, expected, *args, **kwargs):
         with self.assertRaises(HTTPError) as raised:
             self.request(*args, **kwargs)
-        self.assertEqual(raised.exception.code, expected)
-        return json.loads(raised.exception.read())
+        with raised.exception as error:
+            self.assertEqual(error.code, expected)
+            return json.loads(error.read())
 
     def mutation_headers(self):
         return {
