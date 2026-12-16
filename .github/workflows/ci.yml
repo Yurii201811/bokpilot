@@ -27,6 +27,17 @@ jobs:
         run: node --check bokpilot/resources/static/app.js
       - name: Installed wheel smoke
         run: python scripts/smoke_installed.py --build-wheel
+      - name: Run the bundled tests from the source archive
+        if: matrix.python-version == '3.13'
+        run: |
+          python -m pip install build
+          temp=$(mktemp -d)
+          python -m build --sdist --outdir "$temp"
+          cd "$temp"
+          mkdir source
+          tar -xzf ./*.tar.gz -C source --strip-components=1
+          cd source
+          python -m unittest discover -s tests -t . -v
       - name: Diff whitespace
         run: git diff --check
 

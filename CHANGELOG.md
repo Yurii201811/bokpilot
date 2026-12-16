@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Include the test package, helper, smoke script and three synthetic fixtures
+  in the source distribution. CI checks test discovery from a fresh extraction.
 - Choose CSV encoding, number format and column headers in the import form.
   Changing the file or settings clears the previous preview.
 - Share Swedish and English header aliases between preview and direct parsing.

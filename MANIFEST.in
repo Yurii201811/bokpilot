@@ -1,0 +1,6 @@
+include scripts/smoke_installed.py
+include tests/__init__.py
+include tests/helpers.py
+include tests/fixtures/accounts/approved-test-catalog.json
+include tests/fixtures/sie/approved-packet.se
+include tests/fixtures/workspaces/v1-workspace.json
