@@ -5,6 +5,7 @@ import sqlite3
 import tempfile
 import unittest
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 from dataclasses import replace
 from datetime import date
 from pathlib import Path
@@ -91,12 +92,13 @@ class RepositoryTest(unittest.TestCase):
         )
         self.repository.import_sources([record])
         attachment_sha256 = "a" * 64
-        with sqlite3.connect(self.path) as connection:
-            connection.execute(
-                "UPDATE sources SET attachment_sha256 = ?, evidence_status = ?, version = 2 "
-                "WHERE id = ?",
-                (attachment_sha256, EvidenceStatus.AVAILABLE.value, record.id),
-            )
+        with closing(sqlite3.connect(self.path)) as connection:
+            with connection:
+                connection.execute(
+                    "UPDATE sources SET attachment_sha256 = ?, evidence_status = ?, version = 2 "
+                    "WHERE id = ?",
+                    (attachment_sha256, EvidenceStatus.AVAILABLE.value, record.id),
+                )
 
         raw = self.repository.compatibility_items()[0]["raw"]
 
