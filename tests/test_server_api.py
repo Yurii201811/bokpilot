@@ -222,6 +222,44 @@ class ServerApiTest(unittest.TestCase):
             self.assertIn(b"revision conflict", error.read())
         self.assertEqual(self.store.repository.source_count(), 0)
 
+    def test_selected_document_type_keeps_the_amount_direction_and_counterparty(self):
+        cases = (
+            ("customer_invoice", "Web design services", 12500, "Buyer AB"),
+            ("supplier_invoice", "Invoice total includes delivery", -12500, "Studio AB"),
+            ("receipt", "Reference to customer invoice 42", -12500, "Studio AB"),
+        )
+        for kind, description, expected_minor, counterparty in cases:
+            with self.subTest(kind=kind):
+                content = (
+                    "Date: 2026-07-01\nSupplier: Studio AB\nCustomer: Buyer AB\n"
+                    f"Total: 125.00\nDescription: {description}\n"
+                ).encode()
+                preview = self._json_request(
+                    "/api/imports/preview",
+                    {
+                        "kind": kind,
+                        "filename": "document.txt",
+                        "media_type": "text/plain",
+                        "content_base64": base64.b64encode(content).decode("ascii"),
+                    },
+                    method="POST",
+                    expected_status=201,
+                )
+                (candidate,) = preview["candidates"]
+                committed = self._json_request(
+                    f"/api/imports/{preview['batch_id']}/commit",
+                    {"expected_workspace_revision": preview["workspace_revision"]},
+                    method="POST",
+                )
+                (source_id,) = committed["created_ids"]
+                workspace = self._json_request("/api/workspace")
+                raw = next(item["raw"] for item in workspace["items"] if item["id"] == source_id)
+                for source, type_key in ((candidate, "kind"), (raw, "source_type")):
+                    self.assertEqual(
+                        (source[type_key], source["amount_minor"], source["counterparty"]),
+                        (kind, expected_minor, counterparty),
+                    )
+
     def test_preview_commit_and_match_routes(self):
         content = b"Datum;Beskrivning;Belopp\n2026-07-01;Invoice 42;249,00\n"
         preview = self._json_request(
