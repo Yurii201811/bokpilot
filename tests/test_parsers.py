@@ -198,6 +198,41 @@ class ParserTest(unittest.TestCase):
         self.assertEqual(raw["amount_minor"], -12900)
         self.assertEqual(raw["vat_amount_minor"], 2580)
 
+    def test_typed_document_does_not_use_the_other_party_as_counterparty(self):
+        for kind, own_company in (
+            ("customer_invoice", "Supplier: My Studio"),
+            ("supplier_invoice", "Customer: My Studio"),
+            ("receipt", "Customer: My Studio"),
+        ):
+            with self.subTest(kind=kind):
+                raw = parse_document_text(
+                    "untitled.txt", f"Date: 2026-05-05\nTotal: 20\n{own_company}", kind
+                )
+                self.assertEqual(raw["counterparty"], "untitled")
+
+    def test_explicit_customer_invoice_keeps_negative_total(self):
+        raw = parse_document_text(
+            "adjustment.txt", "Date: 2026-05-05\nTotal: -20\nCustomer: Example AB", "customer_invoice"
+        )
+        self.assertEqual(raw["amount_minor"], -2000)
+        self.assertEqual(raw["counterparty"], "Example AB")
+
+    def test_generic_invoice_total_is_not_an_invoice_to_marker(self):
+        raw = parse_document_text(
+            "bill.txt",
+            "Date: 2026-05-05\nSupplier: Studio AB\nCustomer: Buyer AB\nTotal: 125\n"
+            "Description: Invoice total includes delivery",
+            "invoice",
+        )
+        self.assertEqual(
+            (raw["source_type"], raw["amount_minor"], raw["counterparty"]),
+            ("supplier_invoice", -12500, "Studio AB"),
+        )
+
+    def test_untyped_document_keeps_its_single_party_fallback(self):
+        raw = parse_document_text("document.txt", "Date: 2026-05-05\nCustomer: Buyer AB\nTotal: 125")
+        self.assertEqual(raw["counterparty"], "Buyer AB")
+
     def test_parse_customer_invoice_as_income(self):
         raw = parse_document_text(
             "invoice.txt",
@@ -207,6 +242,7 @@ class ParserTest(unittest.TestCase):
 
         self.assertEqual(raw["amount_minor"], 1250000)
         self.assertEqual(raw["counterparty"], "Nordic Design Studio")
+        self.assertEqual(raw["source_type"], "customer_invoice")
 
 
 if __name__ == "__main__":

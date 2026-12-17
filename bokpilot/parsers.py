@@ -198,7 +198,6 @@ def parse_bank_csv(
 
 def parse_document_text(filename: str, content: str, kind: str = "document") -> dict[str, Any]:
     fields = _key_value_fields(content)
-    lower = content.lower()
     date_value = _first(fields, ("date", "datum", "invoice_date", "fakturadatum")) or _first_date(content)
     try:
         parsed_date = parse_date(date_value).isoformat()
@@ -213,14 +212,30 @@ def parse_document_text(filename: str, content: str, kind: str = "document") -> 
     description = _first(fields, ("description", "beskrivning", "specification", "specifikation"))
 
     amount = parse_money(total_value, "auto", "SEK")
-    is_income = any(marker in lower for marker in ("customer invoice", "kundfaktura", "invoice to", "faktura till"))
-    signed_amount_minor = amount.minor if is_income else -abs(amount.minor)
-    counterparty = customer if is_income else supplier
+    typed_document = kind in ("customer_invoice", "supplier_invoice", "receipt")
+    if typed_document:
+        is_customer_document = kind == "customer_invoice"
+    else:
+        # Older callers can supply a generic invoice or untyped document.
+        # Keep their labels but do not read "invoice total" as "invoice to".
+        lower = content.lower()
+        is_customer_document = (
+            "customer invoice" in lower
+            or "kundfaktura" in lower
+            or re.search(r"\b(?:invoice to|faktura till)\b", lower) is not None
+        )
+        if kind == "invoice":
+            kind = "customer_invoice" if is_customer_document else "supplier_invoice"
+
+    signed_amount_minor = amount.minor if is_customer_document else -abs(amount.minor)
+    counterparty = customer if is_customer_document else supplier
+    if not typed_document:
+        counterparty = counterparty or supplier or customer
 
     raw: dict[str, Any] = {
         "date": parsed_date,
         "description": description or _fallback_description(filename, content),
-        "counterparty": counterparty or supplier or customer or Path(filename).stem,
+        "counterparty": counterparty or Path(filename).stem,
         "amount_minor": signed_amount_minor,
         "currency": amount.currency,
         "source_type": kind,

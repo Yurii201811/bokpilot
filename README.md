@@ -110,6 +110,12 @@ python3 scripts/smoke_installed.py --build-wheel
 - Decoded file content is capped at 10 MiB and preserved byte-for-byte under its SHA-256 after commit.
 - Migrated or compatibility-imported records without original bytes cannot be approved until the source file is attached from the review detail panel.
 
+For text documents, choose **Customer invoice** for an invoice you issued and
+**Supplier invoice** or **Receipt** for a purchase. Bokpilot uses that choice
+to interpret the total and identify the buyer or seller. Check previously
+imported documents if the amount sign or counterparty looks wrong; existing
+review records are not rewritten.
+
 ### Check a CSV before importing
 
 Choose **Bank transactions (CSV)** and **Preview file**. For a file with

@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Honor the selected file type when importing invoices and receipts. A customer
+  invoice no longer needs specific words to keep its sales amount and buyer,
+  and a reference in a supplier invoice or receipt cannot reverse its direction.
 - Include the test package, helper, smoke script and three synthetic fixtures
   in the source distribution. CI checks test discovery from a fresh extraction.
 - Choose CSV encoding, number format and column headers in the import form.
